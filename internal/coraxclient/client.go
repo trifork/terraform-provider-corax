@@ -577,17 +577,18 @@ func convertSupportedTasksFromGen(tasks []api.CapabilityType) []string {
 	return result
 }
 
-// convertConfigurationToGen converts map[string]string to map[string]interface{}.
-func convertConfigurationToGen(config map[string]string) map[string]interface{} {
-	result := make(map[string]interface{}, len(config))
+// convertConfigurationToGen converts a model provider's string configuration to the generated API type.
+func convertConfigurationToGen(config map[string]string) map[string]any {
+	result := make(map[string]any, len(config))
 	for k, v := range config {
 		result[k] = v
 	}
 	return result
 }
 
-// convertConfigurationFromGen converts map[string]interface{} to map[string]string.
-func convertConfigurationFromGen(config map[string]interface{}) map[string]string {
+// convertConfigurationFromGen converts a model provider's API configuration to strings
+// (model provider settings are always strings). Null values are dropped.
+func convertConfigurationFromGen(config map[string]any) map[string]string {
 	result := make(map[string]string, len(config))
 	for k, v := range config {
 		// Optional API values may be null; they are absent from a TF string map.
@@ -604,8 +605,9 @@ func convertConfigurationFromGen(config map[string]interface{}) map[string]strin
 	return result
 }
 
-// withoutNullValues drops null entries; optional API values may be null and have no TF representation.
-func withoutNullValues(config map[string]interface{}) map[string]any {
+// withoutNullValues returns a model deployment's API configuration with value types kept
+// (deployments can hold lists, e.g. languages). Null values are dropped.
+func withoutNullValues(config map[string]any) map[string]any {
 	result := make(map[string]any, len(config))
 	for k, v := range config {
 		if v != nil {

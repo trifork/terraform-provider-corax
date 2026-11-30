@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -26,6 +27,7 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &ModelDeploymentResource{}
 var _ resource.ResourceWithImportState = &ModelDeploymentResource{}
+var _ resource.ResourceWithValidateConfig = &ModelDeploymentResource{}
 
 func NewModelDeploymentResource() resource.Resource {
 	return &ModelDeploymentResource{}
@@ -38,14 +40,14 @@ type ModelDeploymentResource struct {
 
 // ModelDeploymentResourceModel describes the resource data model.
 type ModelDeploymentResourceModel struct {
-	ID                types.String `tfsdk:"id"`
-	Name              types.String `tfsdk:"name"`
-	Description       types.String `tfsdk:"description"`        // Nullable
-	SupportedTasks    types.List   `tfsdk:"supported_tasks"`    // List of strings
-	Configuration     types.Map    `tfsdk:"configuration"`      // Map of string to string
-	ConfigurationJSON types.String `tfsdk:"configuration_json"` // JSON object for non-string values
-	IsActive          types.Bool   `tfsdk:"is_active"`
-	ProviderID        types.String `tfsdk:"provider_id"`
+	ID                types.String         `tfsdk:"id"`
+	Name              types.String         `tfsdk:"name"`
+	Description       types.String         `tfsdk:"description"`        // Nullable
+	SupportedTasks    types.List           `tfsdk:"supported_tasks"`    // List of strings
+	Configuration     types.Map            `tfsdk:"configuration"`      // Map of string to string
+	ConfigurationJSON jsontypes.Normalized `tfsdk:"configuration_json"` // JSON object for non-string values
+	IsActive          types.Bool           `tfsdk:"is_active"`
+	ProviderID        types.String         `tfsdk:"provider_id"`
 }
 
 func (r *ModelDeploymentResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -85,7 +87,8 @@ func (r *ModelDeploymentResource) Schema(ctx context.Context, req resource.Schem
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 			},
 			"configuration_json": schema.StringAttribute{
-				Optional: true,
+				CustomType: jsontypes.NormalizedType{},
+				Optional:   true,
 				MarkdownDescription: "Additional configuration as a JSON object, for values that are not strings (e.g. lists). " +
 					"Use `jsonencode()`. String values belong in `configuration`. Merged with `configuration`; a key must not be set in both. " +
 					"Example: `jsonencode({ languages = [\"da-DK\", \"en-US\"] })`. Changes are applied in place.",
@@ -224,11 +227,7 @@ func mapAPIModelDeploymentToResourceModel(ctx context.Context, apiDeployment *co
 	diags.Append(listDiags...)
 	model.SupportedTasks = supportedTasks
 
-	priorStrs := make(map[string]string)
-	if !model.Configuration.IsNull() && !model.Configuration.IsUnknown() {
-		diags.Append(model.Configuration.ElementsAs(ctx, &priorStrs, false)...)
-	}
-	strs, extraJSON, err := splitDeploymentConfiguration(apiDeployment.Configuration, priorStrs)
+	strs, extraJSON, err := splitDeploymentConfiguration(apiDeployment.Configuration)
 	if err != nil {
 		diags.AddError("Configuration Error", err.Error())
 		return
@@ -236,11 +235,20 @@ func mapAPIModelDeploymentToResourceModel(ctx context.Context, apiDeployment *co
 	configMap, mapDiags := types.MapValueFrom(ctx, types.StringType, strs)
 	diags.Append(mapDiags...)
 	model.Configuration = configMap
-	model.ConfigurationJSON = resolveConfigurationJSON(model.ConfigurationJSON, extraJSON)
+	if extraJSON == "" {
+		model.ConfigurationJSON = jsontypes.NewNormalizedNull()
+	} else {
+		model.ConfigurationJSON = jsontypes.NewNormalizedValue(extraJSON)
+	}
 }
 
 // deploymentConfigurationPayload merges `configuration` and `configuration_json` into the API payload.
 func deploymentConfigurationPayload(ctx context.Context, plan ModelDeploymentResourceModel, diags *diag.Diagnostics) (map[string]any, error) {
+	if plan.ConfigurationJSON.IsUnknown() {
+		err := fmt.Errorf("configuration_json must be known before apply")
+		diags.AddAttributeError(path.Root("configuration_json"), "Unknown Configuration", err.Error())
+		return nil, err
+	}
 	strs := make(map[string]string)
 	diags.Append(plan.Configuration.ElementsAs(ctx, &strs, false)...)
 	if diags.HasError() {
@@ -253,6 +261,17 @@ func deploymentConfigurationPayload(ctx context.Context, plan ModelDeploymentRes
 		return nil, err
 	}
 	return merged, nil
+}
+
+// ValidateConfig rejects invalid configuration_json during plan. Unknown values are skipped
+// and checked again at apply time.
+func (r *ModelDeploymentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config ModelDeploymentResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.ConfigurationJSON.IsUnknown() || config.Configuration.IsUnknown() {
+		return
+	}
+	_, _ = deploymentConfigurationPayload(ctx, config, &resp.Diagnostics)
 }
 
 func (r *ModelDeploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

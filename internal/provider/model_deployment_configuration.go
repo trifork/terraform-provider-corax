@@ -6,14 +6,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
-
-	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // mergeDeploymentConfiguration combines the string-valued `configuration` map with the
-// JSON object from `configuration_json` into the payload sent to the Corax API.
-// Keys must not appear in both.
+// `configuration_json` object into the payload sent to the Corax API.
+// configuration_json may only hold non-null, non-string values, and no key may be in both.
 func mergeDeploymentConfiguration(strs map[string]string, configurationJSON string) (map[string]any, error) {
 	merged := make(map[string]any, len(strs))
 	for k, v := range strs {
@@ -24,11 +21,14 @@ func mergeDeploymentConfiguration(strs map[string]string, configurationJSON stri
 	}
 
 	var extra map[string]any
-	if err := json.Unmarshal([]byte(configurationJSON), &extra); err != nil || extra == nil {
-		return nil, fmt.Errorf("configuration_json must be a JSON object")
+	if err := json.Unmarshal([]byte(configurationJSON), &extra); err != nil || len(extra) == 0 {
+		return nil, fmt.Errorf("configuration_json must be a non-empty JSON object")
 	}
 	for k, v := range extra {
-		if _, isString := v.(string); isString {
+		switch v.(type) {
+		case nil:
+			return nil, fmt.Errorf("key %q in configuration_json is null; omit it instead", k)
+		case string:
 			return nil, fmt.Errorf("key %q in configuration_json is a string; put string values in configuration", k)
 		}
 		if _, exists := merged[k]; exists {
@@ -40,20 +40,13 @@ func mergeDeploymentConfiguration(strs map[string]string, configurationJSON stri
 }
 
 // splitDeploymentConfiguration is the inverse of mergeDeploymentConfiguration: string values
-// go to `configuration`, everything else is serialised as compact JSON with sorted keys
-// (matching Terraform's jsonencode). Returns "" when there are no non-string values.
-//
-// priorStrs is the previous `configuration` state: a non-string value whose stringified form
-// is already tracked there stays in `configuration`, so state written by older provider
-// versions (which stringified every value) does not drift.
-func splitDeploymentConfiguration(config map[string]any, priorStrs map[string]string) (map[string]string, string, error) {
+// go to `configuration`, everything else is returned as compact JSON ("" if there is none).
+func splitDeploymentConfiguration(config map[string]any) (map[string]string, string, error) {
 	strs := make(map[string]string)
 	extra := make(map[string]any)
 	for k, v := range config {
 		if s, ok := v.(string); ok {
 			strs[k] = s
-		} else if prior, tracked := priorStrs[k]; tracked && prior == fmt.Sprintf("%v", v) {
-			strs[k] = prior
 		} else {
 			extra[k] = v
 		}
@@ -69,30 +62,4 @@ func splitDeploymentConfiguration(config map[string]any, priorStrs map[string]st
 		return nil, "", fmt.Errorf("failed to encode configuration_json: %w", err)
 	}
 	return strs, string(bytes.TrimRight(buf.Bytes(), "\n")), nil
-}
-
-// resolveConfigurationJSON picks the state value for configuration_json given the prior value and
-// the JSON derived from the API. The prior value is kept when semantically equal (including an
-// explicit empty object) so user formatting does not cause drift.
-func resolveConfigurationJSON(prior types.String, fromAPI string) types.String {
-	priorKnown := !prior.IsNull() && !prior.IsUnknown()
-	if fromAPI == "" {
-		if priorKnown && jsonSemanticallyEqual(prior.ValueString(), "{}") {
-			return prior
-		}
-		return types.StringNull()
-	}
-	if priorKnown && jsonSemanticallyEqual(prior.ValueString(), fromAPI) {
-		return prior
-	}
-	return types.StringValue(fromAPI)
-}
-
-// jsonSemanticallyEqual reports whether two JSON documents decode to the same value.
-func jsonSemanticallyEqual(a, b string) bool {
-	var va, vb any
-	if json.Unmarshal([]byte(a), &va) != nil || json.Unmarshal([]byte(b), &vb) != nil {
-		return false
-	}
-	return reflect.DeepEqual(va, vb)
 }
