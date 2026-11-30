@@ -604,6 +604,17 @@ func convertConfigurationFromGen(config map[string]interface{}) map[string]strin
 	return result
 }
 
+// withoutNullValues drops null entries; optional API values may be null and have no TF representation.
+func withoutNullValues(config map[string]interface{}) map[string]any {
+	result := make(map[string]any, len(config))
+	for k, v := range config {
+		if v != nil {
+			result[k] = v
+		}
+	}
+	return result
+}
+
 // convertModelDeployment converts a generated ModelDeployment to our custom type.
 func convertModelDeployment(gen *api.ModelDeployment) *ModelDeployment {
 	if gen == nil {
@@ -614,7 +625,7 @@ func convertModelDeployment(gen *api.ModelDeployment) *ModelDeployment {
 		ID:             gen.Id,
 		Name:           gen.Name,
 		SupportedTasks: convertSupportedTasksFromGen(gen.SupportedTasks),
-		Configuration:  convertConfigurationFromGen(gen.Configuration),
+		Configuration:  withoutNullValues(gen.Configuration),
 		ProviderID:     gen.ProviderId,
 		CreatedAt:      formatTime(gen.CreatedAt),
 		CreatedBy:      gen.CreatedBy,
@@ -647,7 +658,7 @@ func (c *Client) CreateModelDeployment(ctx context.Context, deploymentData Model
 		convertSupportedTasksToGen(deploymentData.SupportedTasks),
 		deploymentData.ProviderID,
 	)
-	genCreate.Configuration = convertConfigurationToGen(deploymentData.Configuration)
+	genCreate.Configuration = deploymentData.Configuration
 
 	if deploymentData.Description != nil {
 		genCreate.SetDescription(*deploymentData.Description)
@@ -695,7 +706,7 @@ func (c *Client) UpdateModelDeployment(ctx context.Context, deploymentID string,
 		convertSupportedTasksToGen(deploymentData.SupportedTasks),
 		deploymentData.ProviderID,
 	)
-	genUpdate.Configuration = convertConfigurationToGen(deploymentData.Configuration)
+	genUpdate.Configuration = deploymentData.Configuration
 
 	if deploymentData.Description != nil {
 		genUpdate.SetDescription(*deploymentData.Description)

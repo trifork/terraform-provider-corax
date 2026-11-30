@@ -24,6 +24,7 @@ Manages a Corax Model Deployment. Model Deployments link a specific model config
 
 ### Optional
 
+- `configuration_json` (String) Additional configuration as a JSON object, for values that are not strings (e.g. lists). Use `jsonencode()`. String values belong in `configuration`. Merged with `configuration`; a key must not be set in both. Example: `jsonencode({ languages = ["da-DK", "en-US"] })`. Changes are applied in place.
 - `description` (String) An optional description for the model deployment.
 - `is_active` (Boolean) Indicates whether the model deployment is active and usable. Defaults to true.
 

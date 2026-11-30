@@ -38,13 +38,14 @@ type ModelDeploymentResource struct {
 
 // ModelDeploymentResourceModel describes the resource data model.
 type ModelDeploymentResourceModel struct {
-	ID             types.String `tfsdk:"id"`
-	Name           types.String `tfsdk:"name"`
-	Description    types.String `tfsdk:"description"`     // Nullable
-	SupportedTasks types.List   `tfsdk:"supported_tasks"` // List of strings
-	Configuration  types.Map    `tfsdk:"configuration"`   // Map of string to string
-	IsActive       types.Bool   `tfsdk:"is_active"`
-	ProviderID     types.String `tfsdk:"provider_id"`
+	ID                types.String `tfsdk:"id"`
+	Name              types.String `tfsdk:"name"`
+	Description       types.String `tfsdk:"description"`        // Nullable
+	SupportedTasks    types.List   `tfsdk:"supported_tasks"`    // List of strings
+	Configuration     types.Map    `tfsdk:"configuration"`      // Map of string to string
+	ConfigurationJSON types.String `tfsdk:"configuration_json"` // JSON object for non-string values
+	IsActive          types.Bool   `tfsdk:"is_active"`
+	ProviderID        types.String `tfsdk:"provider_id"`
 }
 
 func (r *ModelDeploymentResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -82,6 +83,12 @@ func (r *ModelDeploymentResource) Schema(ctx context.Context, req resource.Schem
 				Required:            true,
 				MarkdownDescription: "Configuration key-value pairs specific to the model deployment (e.g., model name, API version for Azure OpenAI).",
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
+			},
+			"configuration_json": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "Additional configuration as a JSON object, for values that are not strings (e.g. lists). " +
+					"Use `jsonencode()`. String values belong in `configuration`. Merged with `configuration`; a key must not be set in both. " +
+					"Example: `jsonencode({ languages = [\"da-DK\", \"en-US\"] })`. Changes are applied in place.",
 			},
 			"is_active": schema.BoolAttribute{
 				Optional:            true,
@@ -133,13 +140,11 @@ func modelDeploymentResourceModelToAPICreate(ctx context.Context, plan ModelDepl
 		return nil, fmt.Errorf("failed to convert supported_tasks")
 	}
 
-	configMap := make(map[string]string)
-	respDiags = plan.Configuration.ElementsAs(ctx, &configMap, false)
-	diags.Append(respDiags...)
-	if diags.HasError() {
-		return nil, fmt.Errorf("failed to convert configuration")
+	configuration, err := deploymentConfigurationPayload(ctx, plan, diags)
+	if err != nil {
+		return nil, err
 	}
-	apiCreate.Configuration = configMap
+	apiCreate.Configuration = configuration
 
 	return apiCreate, nil
 }
@@ -157,7 +162,8 @@ func modelDeploymentResourceModelToAPIUpdate(ctx context.Context, plan ModelDepl
 		!plan.Description.Equal(state.Description) ||
 		!plan.IsActive.Equal(state.IsActive) ||
 		!plan.SupportedTasks.Equal(state.SupportedTasks) ||
-		!plan.Configuration.Equal(state.Configuration)
+		!plan.Configuration.Equal(state.Configuration) ||
+		!plan.ConfigurationJSON.Equal(state.ConfigurationJSON)
 
 	if !updateNeeded {
 		return nil, false, nil
@@ -188,14 +194,11 @@ func modelDeploymentResourceModelToAPIUpdate(ctx context.Context, plan ModelDepl
 		return nil, false, fmt.Errorf("failed to convert supported_tasks for update")
 	}
 
-	// Convert configuration from TF map to string map
-	configMap := make(map[string]string)
-	respDiags = plan.Configuration.ElementsAs(ctx, &configMap, false)
-	diags.Append(respDiags...)
-	if diags.HasError() {
-		return nil, false, fmt.Errorf("failed to convert configuration for update")
+	configuration, err := deploymentConfigurationPayload(ctx, plan, diags)
+	if err != nil {
+		return nil, false, err
 	}
-	apiUpdate.Configuration = configMap
+	apiUpdate.Configuration = configuration
 
 	return apiUpdate, true, nil
 }
@@ -221,9 +224,35 @@ func mapAPIModelDeploymentToResourceModel(ctx context.Context, apiDeployment *co
 	diags.Append(listDiags...)
 	model.SupportedTasks = supportedTasks
 
-	configMap, mapDiags := types.MapValueFrom(ctx, types.StringType, apiDeployment.Configuration)
+	priorStrs := make(map[string]string)
+	if !model.Configuration.IsNull() && !model.Configuration.IsUnknown() {
+		diags.Append(model.Configuration.ElementsAs(ctx, &priorStrs, false)...)
+	}
+	strs, extraJSON, err := splitDeploymentConfiguration(apiDeployment.Configuration, priorStrs)
+	if err != nil {
+		diags.AddError("Configuration Error", err.Error())
+		return
+	}
+	configMap, mapDiags := types.MapValueFrom(ctx, types.StringType, strs)
 	diags.Append(mapDiags...)
 	model.Configuration = configMap
+	model.ConfigurationJSON = resolveConfigurationJSON(model.ConfigurationJSON, extraJSON)
+}
+
+// deploymentConfigurationPayload merges `configuration` and `configuration_json` into the API payload.
+func deploymentConfigurationPayload(ctx context.Context, plan ModelDeploymentResourceModel, diags *diag.Diagnostics) (map[string]any, error) {
+	strs := make(map[string]string)
+	diags.Append(plan.Configuration.ElementsAs(ctx, &strs, false)...)
+	if diags.HasError() {
+		return nil, fmt.Errorf("failed to convert configuration")
+	}
+
+	merged, err := mergeDeploymentConfiguration(strs, plan.ConfigurationJSON.ValueString())
+	if err != nil {
+		diags.AddAttributeError(path.Root("configuration_json"), "Invalid Configuration", err.Error())
+		return nil, err
+	}
+	return merged, nil
 }
 
 func (r *ModelDeploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -237,6 +266,7 @@ func (r *ModelDeploymentResource) Create(ctx context.Context, req resource.Creat
 	// This prevents "inconsistent final plan" errors when configuration values
 	// reference resources that were unknown during planning but became known during apply
 	originalConfiguration := plan.Configuration
+	originalConfigurationJSON := plan.ConfigurationJSON
 
 	apiCreatePayload, err := modelDeploymentResourceModelToAPICreate(ctx, plan, &resp.Diagnostics)
 	if err != nil {
@@ -262,6 +292,7 @@ func (r *ModelDeploymentResource) Create(ctx context.Context, req resource.Creat
 	// Restore the original plan configuration to avoid "inconsistent final plan" errors
 	// The API response may have different values if referenced resources were unknown during planning
 	plan.Configuration = originalConfiguration
+	plan.ConfigurationJSON = originalConfigurationJSON
 
 	tflog.Info(ctx, fmt.Sprintf("Model Deployment %s created successfully with ID %s", plan.Name.ValueString(), plan.ID.ValueString()))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)

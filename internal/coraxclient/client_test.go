@@ -512,7 +512,7 @@ func TestCreateModelDeployment(t *testing.T) {
 				Name:           "test-deployment",
 				ProviderID:     "prov-123",
 				SupportedTasks: []string{"chat"},
-				Configuration:  map[string]string{"model": "gpt-4"},
+				Configuration:  map[string]any{"model": "gpt-4"},
 				CreatedBy:      "user-1",
 				CreatedAt:      "2024-01-01T00:00:00Z",
 			})
@@ -525,7 +525,7 @@ func TestCreateModelDeployment(t *testing.T) {
 			Name:           "test-deployment",
 			ProviderID:     "prov-123",
 			SupportedTasks: []string{"chat"},
-			Configuration:  map[string]string{"model": "gpt-4"},
+			Configuration:  map[string]any{"model": "gpt-4"},
 		})
 
 		if err != nil {
@@ -555,7 +555,7 @@ func TestGetModelDeployment(t *testing.T) {
 				Name:           "test-deployment",
 				ProviderID:     "prov-123",
 				SupportedTasks: []string{"chat"},
-				Configuration:  map[string]string{"model": "gpt-4"},
+				Configuration:  map[string]any{"model": "gpt-4"},
 				CreatedBy:      "user-1",
 				CreatedAt:      "2024-01-01T00:00:00Z",
 			})
@@ -571,6 +571,26 @@ func TestGetModelDeployment(t *testing.T) {
 		}
 		if result.ID != "deploy-123" {
 			t.Errorf("Expected ID 'deploy-123', got %s", result.ID)
+		}
+	})
+
+	t.Run("decodes non-string configuration values", func(t *testing.T) {
+		handler := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"deploy-123","name":"stt","provider_id":"prov-123","supported_tasks":["speech_to_text"],"configuration":{"model_name":"speech-to-text","languages":["da-DK","en-US"]},"created_by":"user-1","created_at":"2024-01-01T00:00:00Z"}`))
+		}
+
+		server, client := setupTestServer(t, handler)
+		defer server.Close()
+
+		result, err := client.GetModelDeployment(context.Background(), "deploy-123")
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		languages, ok := result.Configuration["languages"].([]any)
+		if !ok || len(languages) != 2 || languages[0] != "da-DK" {
+			t.Errorf("Expected languages [da-DK en-US], got %#v", result.Configuration["languages"])
 		}
 	})
 
