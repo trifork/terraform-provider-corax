@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"sort"
@@ -96,15 +97,15 @@ func attrMapToGo(elements map[string]attr.Value, path string) (map[string]any, e
 	return result, nil
 }
 
-// numberToGo returns whole numbers as int64 so they are sent as `100`, not `100.0`. The API
-// round-trips numbers as float64, so numbers that float64 can't hold exactly are rejected.
+// numberToGo returns whole numbers as int64 so they are sent as `100`, not `100.0`. Other numbers
+// are rounded to the nearest float64, which is how the API stores them.
 func numberToGo(f *big.Float, path string) (any, error) {
-	v, accuracy := f.Float64()
-	if accuracy != big.Exact {
-		return nil, fmt.Errorf("%s is too large or too precise to be stored exactly", path)
-	}
 	if i, accuracy := f.Int64(); accuracy == big.Exact {
 		return i, nil
+	}
+	v, _ := f.Float64()
+	if math.IsInf(v, 0) {
+		return nil, fmt.Errorf("%s is too large to be stored", path)
 	}
 	return v, nil
 }

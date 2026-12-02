@@ -27,6 +27,16 @@ func hclObject(t *testing.T, attrs map[string]attr.Value) types.Dynamic {
 	return types.DynamicValue(obj)
 }
 
+// terraformNumber decodes a number the way terraform-plugin-go does for non-float64 values.
+func terraformNumber(t *testing.T, s string) types.Number {
+	t.Helper()
+	f, _, err := big.ParseFloat(s, 10, 512, big.ToNearestEven)
+	if err != nil {
+		t.Fatalf("parsing %q: %v", s, err)
+	}
+	return types.NumberValue(f)
+}
+
 // hclTuple builds what Terraform passes for a literal `["a", "b"]`.
 func hclTuple(t *testing.T, items ...string) attr.Value {
 	t.Helper()
@@ -86,16 +96,47 @@ func TestConfigurationToAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects numbers that would lose precision", func(t *testing.T) {
-		huge, _ := new(big.Float).SetString("9007199254740993")
-		_, err := configurationToAPI(hclObject(t, map[string]attr.Value{"n": types.NumberValue(huge)}))
-		if err == nil {
-			t.Fatal("expected error for integer above 2^53")
+	t.Run("accepts Terraform-decoded decimals", func(t *testing.T) {
+		got, err := configurationToAPI(hclObject(t, map[string]attr.Value{
+			"a": terraformNumber(t, "0.7"),
+			"b": terraformNumber(t, "0.1"),
+			"c": terraformNumber(t, "100"),
+		}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		precise, _ := new(big.Float).SetPrec(200).SetString("0.1000000000000000000001")
-		_, err = configurationToAPI(hclObject(t, map[string]attr.Value{"n": types.NumberValue(precise)}))
-		if err == nil {
-			t.Fatal("expected error for decimal beyond float64 precision")
+		want := map[string]any{"a": 0.7, "b": 0.1, "c": int64(100)}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("rounds over-precise decimals to the nearest float64", func(t *testing.T) {
+		got, err := configurationToAPI(hclObject(t, map[string]attr.Value{"n": terraformNumber(t, "0.1000000000000000000001")}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got["n"] != 0.1 {
+			t.Fatalf("got %#v, want 0.1", got["n"])
+		}
+	})
+
+	t.Run("rejects numbers too large for float64", func(t *testing.T) {
+		for _, s := range []string{"1e400", "-1e400"} {
+			_, err := configurationToAPI(hclObject(t, map[string]attr.Value{"n": terraformNumber(t, s)}))
+			if err == nil {
+				t.Fatalf("expected error for %s overflowing float64", s)
+			}
+		}
+	})
+
+	t.Run("rounds numbers too small for float64 to zero", func(t *testing.T) {
+		got, err := configurationToAPI(hclObject(t, map[string]attr.Value{"n": terraformNumber(t, "1e-400")}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got["n"] != float64(0) {
+			t.Fatalf("got %#v, want 0", got["n"])
 		}
 	})
 
@@ -149,6 +190,12 @@ func TestSameConfiguration(t *testing.T) {
 		map[string]any{"max_tokens": float64(100)},
 	) {
 		t.Fatal("expected equal numbers to be equal")
+	}
+	if !sameConfiguration(
+		hclObject(t, map[string]attr.Value{"temperature": terraformNumber(t, "0.7")}),
+		map[string]any{"temperature": 0.7},
+	) {
+		t.Fatal("expected Terraform-decoded decimal to equal the API's float64")
 	}
 }
 
