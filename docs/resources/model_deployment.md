@@ -17,7 +17,7 @@ Manages a Corax Model Deployment. Model Deployments link a specific model config
 
 ### Required
 
-- `configuration` (Map of String) Configuration key-value pairs specific to the model deployment (e.g., model name, API version for Azure OpenAI).
+- `configuration` (Dynamic) Configuration specific to the model deployment, e.g. `model_name` and `api_version`. Values can be strings, numbers, booleans, lists or objects, e.g. `languages = ["da-DK", "en-US"]` for Azure Speech. Changes are applied in place.
 - `name` (String) A user-defined name for the model deployment.
 - `provider_id` (String) The UUID of the Model Provider this deployment belongs to.
 - `supported_tasks` (List of String) A list of tasks this model deployment supports (e.g., 'chat', 'completion', 'embedding').
